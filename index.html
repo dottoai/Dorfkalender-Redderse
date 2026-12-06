@@ -77,6 +77,12 @@
       }
     }
 
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
     /* =========================================================================
        2. TOPBAR (ORTSCHAFT & GROSSSCHRIFT)
        ========================================================================= */
@@ -567,6 +573,35 @@
       letter-spacing: 0.04em;
       color: var(--primary);
       margin-bottom: 0.18rem;
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-wrap: wrap;
+    }
+
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      background: var(--info-bg);
+      color: var(--info-text);
+      border: 1px solid var(--info-border);
+      border-radius: 999px;
+      padding: 0.12rem 0.58rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    .spinner {
+      width: 12px;
+      height: 12px;
+      border: 2px solid rgba(30, 64, 175, 0.25);
+      border-top-color: var(--info-text);
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+      flex-shrink: 0;
     }
 
     .next-up-title {
@@ -976,11 +1011,19 @@
     .status-pill {
       display: inline-flex;
       align-items: center;
-      gap: 0.42rem;
+      gap: 0.48rem;
       background: var(--surface);
       border: 1px solid var(--border);
-      padding: 0.26rem 0.74rem;
+      padding: 0.3rem 0.8rem;
       border-radius: 999px;
+      transition: border-color 0.2s ease, background-color 0.2s ease;
+    }
+
+    .status-pill.is-loading {
+      background: var(--info-bg);
+      border-color: var(--info-border);
+      color: var(--info-text);
+      font-weight: 600;
     }
 
     .dot {
@@ -988,6 +1031,16 @@
       height: 8px;
       border-radius: 50%;
       background: var(--primary);
+      flex-shrink: 0;
+    }
+
+    .status-pill.is-loading .dot {
+      width: 13px;
+      height: 13px;
+      background: transparent;
+      border: 2px solid rgba(30, 64, 175, 0.25);
+      border-top-color: var(--info-text);
+      animation: spin 0.75s linear infinite;
     }
 
     .reset-filter-link {
@@ -2048,7 +2101,13 @@
 
     <section id="nextUpBox" class="next-up-card" aria-label="Nächster anstehender Termin">
       <div>
-        <div class="next-up-label">Als Nächstes in Redderse</div>
+        <div class="next-up-label">
+          <span>Als Nächstes in Redderse</span>
+          <span id="nextUpSyncPill" class="sync-pill hidden">
+            <span class="spinner" aria-hidden="true"></span>
+            <span>Kalender wird aktualisiert…</span>
+          </span>
+        </div>
         <div id="nextUpTitle" class="next-up-title"></div>
         <div id="nextUpMeta" class="next-up-meta"></div>
       </div>
@@ -2141,9 +2200,9 @@
       </section>
 
       <div class="status-bar">
-        <div class="status-pill">
-          <span class="dot"></span>
-          <span id="dataSourceLabel">Jahresplanung 2027 • Ortsrat &amp; Vereine Redderse</span>
+        <div id="statusPill" class="status-pill is-loading" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="dataSourceLabel">Kalender wird geladen…</span>
         </div>
         <div>
           <span id="eventCountLabel">9 Termine angezeigt</span>
@@ -2369,8 +2428,13 @@
         siteUrl: TARGET_URL,
         googleCalendarIcsUrl: "https://calendar.google.com/calendar/ical/d1f37dc553664d245d3c7fe38d47d855f28830528c9a5bf603650f13600532ff%40group.calendar.google.com/public/basic.ics",
         whatsappChannelUrl: "",
-        feedbackEndpointUrl: "",
-        corsProxyPrefix: "https://api.allorigins.win/raw?url="
+        feedbackEndpointUrl: "https://formsubmit.co/ajax/dotto7455@gmail.com",
+        feedbackTestEmail: "dotto7455@gmail.com",
+        corsProxies: [
+          "https://corsproxy.io/?url=",
+          "https://api.allorigins.win/raw?url="
+        ],
+        fetchTimeoutMs: 4500
       };
 
       const VERIFIED_QR_MATRIX = [
@@ -2533,7 +2597,7 @@
           time: "Jeden Donnerstag ab 19:00 Uhr",
           location: "DGH Redderse (in Abstimmung)",
           club: "Liederkranz Redderse",
-          title: "Singen im Gesangsverein – Chorprobe",
+          title: "Chorprobe – Singen im Verein",
           tags: ["musik"],
           pitch: "Singen macht den Kopf frei, hebt die Stimmung und verbindet Generationen! Du brauchst keine Profistimme – nur Lust auf Musik und nette Gesellschaft. Komm gerne ganz unverbindlich zu einer Probe dazu!",
           contact: "Ernst-August Hohmann / Liederkranz Redderse",
@@ -2845,6 +2909,8 @@
         customFeedbackUrl: "redderse_live_feedback_url_v5",
         customWappen: "redderse_custom_wappen_v5",
         localFeedback: "redderse_local_feedback_v5",
+        cachedEvents: "redderse_cached_ics_events_v1",
+        cachedEventsUrl: "redderse_cached_ics_url_v1",
         largeText: "redderse_large_text"
       };
 
@@ -3093,6 +3159,7 @@
       }
 
       function parseIcsFeed(icsText) {
+        if (!icsText || icsText.indexOf("BEGIN:VCALENDAR") === -1) return [];
         const unfolded = icsText.replace(/\r?\n[ \t]/g, "");
         const blocks = unfolded.split("BEGIN:VEVENT").slice(1);
         const parsed = [];
@@ -3141,56 +3208,130 @@
         });
       }
 
-      async function loadEvents() {
+      /* =======================================================================
+         SCHNELLES LADEN MIT LADEANZEIGE, CACHE & PARALLELEN QUELLEN
+         ======================================================================= */
+      function setLoadingState(isLoading, labelText) {
+        const statusPill = document.getElementById("statusPill");
         const sourceLabel = document.getElementById("dataSourceLabel");
+        const nextUpSync = document.getElementById("nextUpSyncPill");
+
+        if (statusPill) {
+          statusPill.classList.toggle("is-loading", isLoading);
+        }
+        if (sourceLabel && labelText) {
+          sourceLabel.textContent = labelText;
+        }
+        if (nextUpSync) {
+          nextUpSync.classList.toggle("hidden", !isLoading);
+        }
+      }
+
+      function fetchIcsWithTimeout(url, timeoutMs) {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller
+          ? setTimeout(function () { controller.abort(); }, timeoutMs)
+          : null;
+
+        return fetch(url, controller ? { signal: controller.signal } : {})
+          .then(function (res) {
+            if (timer) clearTimeout(timer);
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            return res.text();
+          })
+          .then(function (text) {
+            const events = parseIcsFeed(text);
+            if (events.length === 0) throw new Error("Keine öffentlichen Termine im Feed");
+            return events;
+          })
+          .catch(function (err) {
+            if (timer) clearTimeout(timer);
+            throw err;
+          });
+      }
+
+      function raceFirstValid(promises) {
+        return new Promise(function (resolve, reject) {
+          let pending = promises.length;
+          if (pending === 0) {
+            reject(new Error("Keine Quellen"));
+            return;
+          }
+          promises.forEach(function (p) {
+            Promise.resolve(p).then(resolve).catch(function () {
+              pending -= 1;
+              if (pending === 0) {
+                reject(new Error("Alle Kalender-Quellen fehlgeschlagen"));
+              }
+            });
+          });
+        });
+      }
+
+      async function loadEvents() {
         const icsUrl = getEffectiveIcsUrl();
 
-        if (!icsUrl) {
+        // 1. Sofortige Anzeige aus Cache oder Basis-Terminen (0 ms Wartezeit!)
+        let hasCache = false;
+        if (icsUrl && safeGet(STORAGE_KEYS.cachedEventsUrl) === icsUrl) {
+          try {
+            const cached = JSON.parse(safeGet(STORAGE_KEYS.cachedEvents) || "[]");
+            if (Array.isArray(cached) && cached.length > 0) {
+              allEvents = cached;
+              hasCache = true;
+            }
+          } catch (_) {}
+        }
+
+        if (!hasCache) {
           allEvents = BASE_EVENTS.slice().sort(function (a, b) {
             return new Date(a.start) - new Date(b.start);
           });
-          if (sourceLabel) sourceLabel.textContent = "Jahresplanung 2027 • Ortsrat & Vereine Redderse";
-          renderNextUp();
-          renderAllViews();
+        }
+
+        renderNextUp();
+        renderAllViews();
+
+        if (!icsUrl) {
+          setLoadingState(false, "Jahresplanung 2027 • Ortsrat & Vereine Redderse");
           return;
         }
 
-        try {
-          const res = await fetch(icsUrl);
-          if (!res.ok) throw new Error("Direct fetch failed");
-          const text = await res.text();
-          const events = parseIcsFeed(text);
-          if (events.length > 0) {
-            allEvents = events;
-            if (sourceLabel) sourceLabel.textContent = "Live verbunden mit dem öffentlichen Kalender Redderse";
-            renderNextUp();
-            renderAllViews();
-            return;
-          }
-        } catch (_) {
-          try {
-            const proxyUrl = CONFIG.corsProxyPrefix + encodeURIComponent(icsUrl);
-            const res = await fetch(proxyUrl);
-            const text = await res.text();
-            const events = parseIcsFeed(text);
-            if (events.length > 0) {
-              allEvents = events;
-              if (sourceLabel) sourceLabel.textContent = "Live verbunden mit dem öffentlichen Kalender Redderse";
-              renderNextUp();
-              renderAllViews();
-              return;
-            }
-          } catch (err) {
-            console.warn("Kalender-Feed nicht erreichbar, nutze Basis-Termine:", err);
-          }
-        }
+        // 2. Ladeanzeige einblenden & alle Quellen gleichzeitig (parallel) abfragen
+        setLoadingState(
+          true,
+          hasCache
+            ? "Kalender wird im Hintergrund aktualisiert…"
+            : "Öffentlicher Google-Kalender wird geladen…"
+        );
 
-        allEvents = BASE_EVENTS.slice().sort(function (a, b) {
-          return new Date(a.start) - new Date(b.start);
-        });
-        if (sourceLabel) sourceLabel.textContent = "Jahresplanung 2027 (Basis-Termine aktiv)";
-        renderNextUp();
-        renderAllViews();
+        const candidates = [icsUrl].concat(
+          CONFIG.corsProxies.map(function (prefix) {
+            return prefix + encodeURIComponent(icsUrl);
+          })
+        );
+
+        try {
+          const liveEvents = await raceFirstValid(
+            candidates.map(function (url) {
+              return fetchIcsWithTimeout(url, CONFIG.fetchTimeoutMs);
+            })
+          );
+
+          allEvents = liveEvents;
+          safeSet(STORAGE_KEYS.cachedEvents, JSON.stringify(liveEvents));
+          safeSet(STORAGE_KEYS.cachedEventsUrl, icsUrl);
+          setLoadingState(false, "Live verbunden mit dem öffentlichen Kalender Redderse");
+          renderNextUp();
+          renderAllViews();
+        } catch (_) {
+          setLoadingState(
+            false,
+            hasCache
+              ? "Kalender aus Zwischenspeicher • Offline-Stand"
+              : "Jahresplanung 2027 (Basis-Termine aktiv)"
+          );
+        }
       }
 
       function renderNextUp() {
@@ -3911,139 +4052,75 @@
 
           if (!message) return;
 
+          const submitBtn = e.target.querySelector('button[type="submit"]');
+          const origBtnText = submitBtn ? submitBtn.textContent : "";
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = "Wird gesendet…";
+          }
+
           const payload = {
+            _subject: "Dorfkalender Redderse – " + category,
+            _template: "table",
+            _captcha: "false",
+            Thema: category,
+            Nachricht: message,
+            Ort: place || "Nicht angegeben",
+            Absender: contact || "Anonym",
+            Zeitpunkt: new Date().toLocaleString("de-DE")
+          };
+
+          const localEntry = {
             category: category,
             message: message,
             place: place,
             contact: contact || "Anonym",
-            createdAt: new Date().toLocaleString("de-DE")
+            createdAt: payload.Zeitpunkt
           };
 
+          let sentByMail = false;
           const endpoint = getEffectiveFeedbackUrl();
           if (endpoint) {
             try {
-              await fetch(endpoint, {
+              const res = await fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "Accept": "application/json" },
                 body: JSON.stringify(payload)
               });
+              if (res.ok) sentByMail = true;
             } catch (err) {
-              console.warn("Feedback-Endpoint nicht erreichbar, lokal gespeichert:", err);
+              console.warn("E-Mail-Versand über Endpoint fehlgeschlagen:", err);
             }
           }
 
           const list = getLocalFeedbackList();
-          list.push(payload);
+          list.push(localEntry);
           saveLocalFeedbackList(list);
           renderFeedbackInbox();
+
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = origBtnText;
+          }
 
           document.getElementById("feedbackForm").reset();
           fbContactWrap.classList.add("hidden");
           fbModal.classList.add("hidden");
-          showToast("Vielen Dank! Deine Idee bzw. Anregung wurde für den Ortsrat erfasst.");
-        });
 
-        const calModal = document.getElementById("calendarModal");
-        const subBtn = document.getElementById("subscribeAllBtn");
-        subBtn.addEventListener("click", function () {
-          renderCalendarModalContent("apple");
-          calModal.classList.remove("hidden");
-        });
-
-        document.querySelectorAll("#calDeviceTabs .tab-btn").forEach(function (tab) {
-          tab.addEventListener("click", function () {
-            document.querySelectorAll("#calDeviceTabs .tab-btn").forEach(function (t) { t.classList.remove("active"); });
-            tab.classList.add("active");
-            renderCalendarModalContent(tab.getAttribute("data-device"));
-          });
-        });
-
-        document.getElementById("confirmCalSubBtn").addEventListener("click", function () {
-          const icsUrl = getEffectiveIcsUrl();
-          if (icsUrl) {
-            window.location.href = icsUrl.replace(/^https?:\/\//i, "webcal://");
+          if (sentByMail) {
+            showToast("Vielen Dank! Deine Nachricht wurde per E-Mail an den Ortsrat-Test gesendet.");
+          } else if (CONFIG.feedbackTestEmail) {
+            const mailSubject = encodeURIComponent("Dorfkalender Redderse: " + category);
+            const mailBody = encodeURIComponent(
+              "Thema: " + category + "\n" +
+              (place ? "Ort: " + place + "\n" : "") +
+              "Absender: " + (contact || "Anonym") + "\n\n" +
+              message
+            );
+            window.location.href = "mailto:" + CONFIG.feedbackTestEmail + "?subject=" + mailSubject + "&body=" + mailBody;
+            showToast("E-Mail-Programm geöffnet & zusätzlich im Postfach gespeichert.");
           } else {
-            downloadIcsFile(getFilteredEvents(), "Dorfkalender_Redderse_2027.ics");
-          }
-          subBtn.classList.add("is-done");
-          subBtn.innerHTML = ICONS.calendar + "<span>Kalender-Abo bereit</span>";
-          calModal.classList.add("hidden");
-          showToast("Kalender-Datei geladen.");
-        });
-
-        document.getElementById("closeCalModalBtn").addEventListener("click", function () { calModal.classList.add("hidden"); });
-        calModal.addEventListener("click", function (e) { if (e.target === calModal) calModal.classList.add("hidden"); });
-
-        document.getElementById("downloadAllIcsBtn").addEventListener("click", function () {
-          downloadIcsFile(allEvents, "Dorfkalender_Redderse_2027.ics");
-          showToast("Gesamten Kalender als .ics heruntergeladen.");
-        });
-
-        document.getElementById("downloadSavedIcsBtn").addEventListener("click", function () {
-          const bookmarked = getBookmarkedSet();
-          const selected = allEvents.filter(function (ev) { return bookmarked.has(ev.id); });
-          if (selected.length === 0) return;
-          downloadIcsFile(selected, "Merkliste_Redderse_2027.ics");
-          showToast(selected.length + " vorgemerkte Termine als .ics heruntergeladen.");
-        });
-
-        const waBtn = document.getElementById("whatsappBtn");
-        const waModal = document.getElementById("waPreviewModal");
-        waBtn.addEventListener("click", function (e) {
-          const waUrl = getEffectiveWaUrl();
-          if (waUrl) {
-            waBtn.href = waUrl;
-            return;
-          }
-          e.preventDefault();
-          renderWaScenario("reminder");
-          waModal.classList.remove("hidden");
-        });
-
-        document.querySelectorAll("#waScenarioTabs .tab-btn").forEach(function (tab) {
-          tab.addEventListener("click", function () {
-            document.querySelectorAll("#waScenarioTabs .tab-btn").forEach(function (t) { t.classList.remove("active"); });
-            tab.classList.add("active");
-            renderWaScenario(tab.getAttribute("data-scenario"));
-          });
-        });
-
-        document.getElementById("simulateJoinWaBtn").addEventListener("click", function () {
-          waBtn.classList.add("is-done");
-          waBtn.textContent = "Kanal „Dorfinfo Redderse“ vorgemerkt";
-          document.getElementById("waFollowerBadge").textContent = "Vorgemerkt";
-          waModal.classList.add("hidden");
-          showToast("WhatsApp-Kanal-Vorschau bestätigt.");
-        });
-
-        document.getElementById("closeWaModalBtn").addEventListener("click", function () { waModal.classList.add("hidden"); });
-        waModal.addEventListener("click", function (e) { if (e.target === waModal) waModal.classList.add("hidden"); });
-
-        const flyerBtn = document.getElementById("flyerPreviewBtn");
-        const flyerBar = document.getElementById("flyerModeBar");
-        flyerBtn.addEventListener("click", function () {
-          const active = document.body.classList.toggle("flyer-preview-mode");
-          flyerBar.classList.toggle("hidden", !active);
-          flyerBtn.classList.toggle("is-active-mode", active);
-        });
-        document.getElementById("exitFlyerModeBtn").addEventListener("click", function () {
-          document.body.classList.remove("flyer-preview-mode");
-          flyerBar.classList.add("hidden");
-          flyerBtn.classList.remove("is-active-mode");
-        });
-        document.getElementById("triggerPrintNowBtn").addEventListener("click", function () { window.print(); });
-
-        const adminToggle = document.getElementById("toggleAdminPanelBtn");
-        const adminPanel = document.getElementById("adminPanel");
-        document.getElementById("adminIcsInput").value = getEffectiveIcsUrl();
-        document.getElementById("adminWaInput").value = getEffectiveWaUrl();
-        document.getElementById("adminFeedbackUrlInput").value = getEffectiveFeedbackUrl();
-
-        adminToggle.addEventListener("click", function () {
-          const isHidden = adminPanel.classList.toggle("hidden");
-          adminToggle.setAttribute("aria-expanded", !isHidden ? "true" : "false");
-          if (!isHidden) {
-            adminPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            showToast("Vielen Dank! Deine Idee bzw. Anregung wurde für den Ortsrat erfasst.");
           }
         });
 
@@ -4066,6 +4143,8 @@
           safeRemove(STORAGE_KEYS.customWaUrl);
           safeRemove(STORAGE_KEYS.customFeedbackUrl);
           safeRemove(STORAGE_KEYS.customWappen);
+          safeRemove(STORAGE_KEYS.cachedEvents);
+          safeRemove(STORAGE_KEYS.cachedEventsUrl);
           document.getElementById("adminIcsInput").value = "";
           document.getElementById("adminWaInput").value = "";
           document.getElementById("adminFeedbackUrlInput").value = "";
